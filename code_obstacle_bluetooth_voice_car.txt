@@ -1,0 +1,300 @@
+
+#include <SoftwareSerial.h>
+#include <Servo.h>
+
+
+const int pin1 = 2;
+const int pin2 = 3;
+const int pin3 = 4;
+const int pin4 = 5;
+const int enb1 = 6;
+const int enb2 = 9;
+const int led1 = 13;
+
+const int trigPin = 10;
+const int echoPin = 11;
+const int servoPin = A0;
+const int obstacleThreshold = 30;  // distance in cm
+const int numReadings = 5;
+
+const int bluetoothRx = 0;  // Arduino RX (connects to HC-05 TX)
+const int bluetoothTx = 1;  // Arduino TX (connects to HC-05 RX)
+
+
+SoftwareSerial B(bluetoothRx, bluetoothTx);
+Servo servo;
+
+enum MotionState { STOPPED,FORWARD,BACKWARD,LEFT,RIGHT };
+MotionState currentMotion = STOPPED;
+
+
+int currentSpeed = 100;
+const int MAX_SPEED = 255;
+const int MIN_SPEED = 0;
+
+
+bool manualButtonMode = true;
+bool manualVoiceMode = false;
+
+
+int readings[numReadings];
+int readingIndex = 0;
+long total = 0;
+
+
+void MotorControl(bool p1, bool p2, bool p3, bool p4, uint8_t e1, uint8_t e2);
+void stopCar();
+void moveForward();
+void moveBackward();
+void turnRight();
+void turnLeft();
+void buttonMode(char c);
+void voiceMode(char c);
+void obstacleAvoidance();
+void checkManualSafetyStop();
+int ultrasonicRead();
+int getAverageDistance();
+int readDistanceAtAngle(int angle);
+
+
+void setup() {
+  Serial.begin(9600);
+  B.begin(9600);
+
+  // Motor and LED Setup
+  pinMode(led1, OUTPUT);
+  pinMode(pin1, OUTPUT);
+  pinMode(pin2, OUTPUT);
+  pinMode(pin3, OUTPUT);
+  pinMode(pin4, OUTPUT);
+  pinMode(enb1, OUTPUT);
+  pinMode(enb2, OUTPUT);
+
+  // Sensor Setup
+  pinMode(trigPin, OUTPUT);
+  pinMode(echoPin, INPUT);
+  servo.attach(servoPin);
+
+  // Initial State
+  stopCar();
+  servo.write(120);          // Center the servo
+  digitalWrite(led1, HIGH);  // LED ON for Button Mode
+
+  // Initialize sensor readings for averaging
+  for (int i = 0; i < numReadings; i++) {
+    readings[i] = ultrasonicRead();
+    total += readings[i];
+  }
+
+  Serial.println("System Ready. Mode: Button (1). Send '0' for Voice");
+}
+
+void loop() {
+
+  checkManualSafetyStop();
+  obstacleAvoidance();
+
+  if (B.available()) {
+    char c = B.read();
+
+
+    if (c == '1') {
+      manualButtonMode = true;
+      manualVoiceMode = false;
+
+      digitalWrite(led1, HIGH);
+      stopCar();
+      Serial.println("Button mode on: (LED ON)");
+    }
+     else if (c == '0') {
+      manualButtonMode = false;
+      manualVoiceMode = true;
+      digitalWrite(led1, LOW);
+      stopCar();
+      Serial.println("Voice command mode on: (LED OFF)");
+    }
+    else {
+      if (manualButtonMode) {
+        buttonMode(c);
+      } 
+      else if (manualVoiceMode) {
+        voiceMode(c);
+      }
+    }
+  }
+}
+
+
+  void MotorControl(bool p1, bool p2, bool p3, bool p4, uint8_t e1, uint8_t e2) {
+    digitalWrite(pin1, p1);
+    digitalWrite(pin2, p2);
+    digitalWrite(pin3, p3);
+    digitalWrite(pin4, p4);
+    analogWrite(enb1, e1);
+    analogWrite(enb2, e2);
+  }
+
+  void stopCar() {
+    MotorControl(LOW, LOW, LOW, LOW, 0, 0);
+    currentMotion = STOPPED;
+  }
+
+  void moveForward() {
+    MotorControl(HIGH, LOW, LOW, HIGH, currentSpeed, currentSpeed);
+    currentMotion = FORWARD;
+  }
+
+  void moveBackward() {
+    MotorControl(LOW, HIGH, HIGH, LOW, currentSpeed, currentSpeed);
+    currentMotion = BACKWARD;
+  }
+
+  void turnRight() {
+
+    MotorControl(HIGH, LOW, HIGH, LOW, currentSpeed, currentSpeed);
+    currentMotion = RIGHT;
+  }
+
+  void turnLeft() {
+
+    MotorControl(LOW, HIGH, LOW, HIGH, currentSpeed, currentSpeed);
+    currentMotion = LEFT;
+  }
+
+  void checkManualSafetyStop() {
+
+    if (currentMotion == FORWARD || currentMotion == LEFT || currentMotion == RIGHT) {
+      int frontDistance = ultrasonicRead();  // Use single read for speed
+
+      if (frontDistance <= obstacleThreshold && frontDistance > 0) {
+        stopCar();
+        Serial.println("!!! SAFETY STOP !!! Obstacle too close");
+      }
+    }
+  }
+
+
+  void obstacleAvoidance() {
+    int frontDistance = getAverageDistance();
+    Serial.println(frontDistance);
+    // Obstacle detected in front
+    if (frontDistance <= obstacleThreshold) {
+      stopCar();
+      moveBackward();
+      delay(500);
+      stopCar();
+      
+      int leftDistance = readDistanceAtAngle(160);
+      Serial.println("Left distance:");
+      Serial.println(leftDistance);
+      delay(300);
+      int rightDistance = readDistanceAtAngle(80);
+       Serial.println("Right distance:");
+      Serial.println(rightDistance);
+      delay(300);
+      servo.write(120);
+      delay(300);
+
+
+      if (leftDistance > rightDistance && leftDistance > obstacleThreshold) {
+        turnLeft();
+        delay(500);
+        stopCar();
+        delay(500);
+      } else if (rightDistance > leftDistance && rightDistance > obstacleThreshold) {
+        turnRight();
+        delay(500);
+        stopCar();
+        delay(500);
+      } else {
+
+        Serial.println("No clear path identified. Stopping car.");
+        stopCar();
+      }
+
+    }
+    // If no obstacle, stop the car, as requested, to await next command.
+    else {
+      // add any sentence;
+    }
+    delay(50);  // Small delay to prevent watchdog timer reset
+  }
+
+  int ultrasonicRead() {
+    digitalWrite(trigPin, LOW);
+    delayMicroseconds(2);
+    digitalWrite(trigPin, HIGH);
+    delayMicroseconds(10);
+    digitalWrite(trigPin, LOW);
+    long duration = pulseIn(echoPin, HIGH);
+    int distance = (int)((0.034 * duration) / 2);
+    // Return a very high number if pulseIn times out (0 duration)
+    return (distance > 0) ? distance : 500;
+  }
+
+  int getAverageDistance() {
+    // Only use for autonomous mode where blocking for averaging is acceptable
+    total -= readings[readingIndex];
+    readings[readingIndex] = ultrasonicRead();
+    total += readings[readingIndex];
+    readingIndex = (readingIndex + 1) % numReadings;
+    return total / numReadings;
+  }
+
+  int readDistanceAtAngle(int angle) {
+    servo.write(angle);
+    delay(400);
+    return getAverageDistance();
+  }
+
+  void buttonMode(char c) {
+
+    Serial.print("Button Command: ");
+    Serial.println(c);
+
+    switch (c) {
+      case 'F': moveForward(); break;
+      case 'B': moveBackward(); break;
+      case 'L': turnLeft(); break;
+      case 'R': turnRight(); break;
+      case 'S': stopCar(); break;
+      case '+':
+        currentSpeed = min(currentSpeed + 10, MAX_SPEED);
+        Serial.print("Speed increased to: ");
+        Serial.println(currentSpeed);
+        break;
+      case '-':
+        currentSpeed = max(currentSpeed - 10, MIN_SPEED);
+        Serial.print("Speed decreased to: ");
+        Serial.println(currentSpeed);
+        break;
+    }
+  }
+
+  void voiceMode(char c) {
+    String voiceCommand = String(c) + B.readStringUntil('\n');
+    voiceCommand.trim();
+    voiceCommand.toLowerCase();
+    Serial.print("Voice Command Processed: ");
+    Serial.println(voiceCommand);
+
+    if (voiceCommand == "forward" || voiceCommand == "go") {
+      moveForward();
+    } else if (voiceCommand == "backward" || voiceCommand == "back") {
+      moveBackward();
+    } else if (voiceCommand == "left") {
+      turnLeft();
+    } else if (voiceCommand == "right") {
+      turnRight();
+    } else if (voiceCommand == "stop" || voiceCommand == "s" || voiceCommand == "break" || voiceCommand == "halt") {
+      stopCar();
+    } else if (voiceCommand == "speed up" || voiceCommand == "faster") {
+      currentSpeed = min(currentSpeed + 20, MAX_SPEED);
+      Serial.print("Speed increased to: ");
+      Serial.println(currentSpeed);
+    } else if (voiceCommand == "speed down" || voiceCommand == "slower") {
+      currentSpeed = max(currentSpeed - 20, MIN_SPEED);
+      Serial.print("Speed decreased to: ");
+      Serial.println(currentSpeed);
+    }
+  }
